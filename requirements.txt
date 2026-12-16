@@ -1,0 +1,29 @@
+# EventSlash PythonBackend - Runtime Requirements
+# ==============================================================================
+# System prerequisites (install separately on Windows before creating .venv):
+#   1. Python 64-bit matching your installed Prophesee Metavision SDK
+#      (check `cp3X-win_amd64.pyd` in `C:\Program Files\Prophesee\lib\python3\site-packages`;
+#       Python 3.9 64-bit for the bundled SDK installers).
+#   2. Prophesee Metavision SDK (`C:\Program Files\Prophesee`).
+#   3. CenturyArks SilkyEvCam HAL plugins (`C:\Program Files\CenturyArks\plugins`)
+#      if using a SilkyEvCam event camera.
+#
+# Quick setup on a new PC:
+#   Run `setup_venv.bat` in this folder, OR run manually:
+#     py -3.9 -m venv .venv
+#     .venv\Scripts\python.exe -m pip install --upgrade pip
+#     .venv\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+#     .venv\Scripts\python.exe -m pip install -r requirements.txt
+#
+# Notes:
+#   - Installing CPU-only `torch` first avoids downloading a ~2.5 GB CUDA wheel;
+#     `movenet_adapter.py` defaults to deterministic CPU + TorchScript (~9-12 ms).
+#   - Optional GPU inference: install a CUDA PyTorch wheel instead and set
+#     `EVENTSLASH_MOVENET_DEVICE=cuda`.
+#   - `h5py` is required by `metavision_core.event_io.EventsIterator`.
+# ==============================================================================
+
+numpy>=1.24.0
+opencv-python>=4.8.0
+h5py>=3.8.0
+torch>=2.1.0

@@ -120,4 +120,9 @@ PythonBackend/raw_recordings/*
 !PythonBackend/raw_recordings/.gitkeep
 
 PythonBackend/Sterowniki do kamery eventowej/
+
+# ==================== RECORDINGS & TEMP FILES (GLOBAL) ====================
+*.raw
+*.raw.meta
 *.tmp_index
+*.temp
