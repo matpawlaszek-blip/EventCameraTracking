@@ -12,18 +12,17 @@
 #   Run `setup_venv.bat` in this folder, OR run manually:
 #     py -3.9 -m venv .venv
 #     .venv\Scripts\python.exe -m pip install --upgrade pip
-#     .venv\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+#     # With NVIDIA GPU (recommended, ~100+ FPS E2VID+ + YOLO26l-pose):
+#     .venv\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cu128 torch torchvision
+#     # Or CPU-only fallback:
+#     # .venv\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
 #     .venv\Scripts\python.exe -m pip install -r requirements.txt
-#
-# Notes:
-#   - Installing CPU-only `torch` first avoids downloading a ~2.5 GB CUDA wheel;
-#     `movenet_adapter.py` defaults to deterministic CPU + TorchScript (~9-12 ms).
-#   - Optional GPU inference: install a CUDA PyTorch wheel instead and set
-#     `EVENTSLASH_MOVENET_DEVICE=cuda`.
-#   - `h5py` is required by `metavision_core.event_io.EventsIterator`.
 # ==============================================================================
 
 numpy>=1.24.0
 opencv-python>=4.8.0
 h5py>=3.8.0
+scipy>=1.11.0
 torch>=2.1.0
+torchvision>=0.16.0
+ultralytics>=8.3.0

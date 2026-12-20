@@ -2231,8 +2231,8 @@ class MetavisionHandTracker:
         sway_filter=True,
         duel_mode=False,
         tracker_type="flow",
-        ckpt_path="example/movenet/models/dhp19_frontcams_e88_valacc0.97142.pth",
-        movenet_conf=0.22,
+        ckpt_path="models/yolo26l-pose.pt",
+        movenet_conf=0.30,
         draw_skeleton=True,
         skeleton_assist=True,
         collect_debug=False,
@@ -2340,7 +2340,7 @@ class MetavisionHandTracker:
             zeros = np.zeros((self.gh, self.gw), dtype=np.float32)
             rois_e = None
             if self.tracker_type == "movenet" and self.movenet_adapter is not None:
-                self.movenet_adapter.frame_idx += 1
+                self.movenet_adapter.detect(events, dt)
                 if self.draw_skeleton:
                     self.movenet_adapter.update_and_draw(
                         frame, clusters=[], cell_fill_raw=zeros, occupied_raw_xs=[self.width * 0.5], dt=dt
@@ -2407,7 +2407,7 @@ class MetavisionHandTracker:
                     else:
                         rois_e = self.movenet_adapter.compute_rois(torso_x_raw=self.torso_x_center)
                         occ_e = [self.torso_x_center]
-                self.movenet_adapter.submit_async(events, rois=rois_e)
+                self.movenet_adapter.submit_async(events, rois=rois_e, dt=dt)
                 if self.draw_skeleton:
                     self.movenet_adapter.update_and_draw(
                         frame, clusters=[], cell_fill_raw=zeros, occupied_raw_xs=occ_e, dt=dt
@@ -2460,17 +2460,22 @@ class MetavisionHandTracker:
 
         n3 = cv2.boxFilter(act, ddepth=cv2.CV_8U, ksize=(3, 3), normalize=False)
 
+        pose_evs = clean_evs
         render_xy_p = None
+        if clean_evs.size > 0 and (self.denoise or self.movenet_adapter is not None):
+            cx_f = clean_evs["x"]
+            cy_f = clean_evs["y"]
+            n5 = cv2.boxFilter(act, ddepth=cv2.CV_8U, ksize=(5, 5), normalize=False)
+            keep_spatial = (n3[cy_f, cx_f] >= 2) & (n5[cy_f, cx_f] >= 5)
+            pose_evs = clean_evs[keep_spatial]
+        else:
+            keep_spatial = None
+
         if render_evs.size > 0:
-            if self.denoise:
-                x = clean_evs["x"]
-                y = clean_evs["y"]
-                p = clean_evs["p"].astype(bool)
-                n5 = cv2.boxFilter(act, ddepth=cv2.CV_8U, ksize=(5, 5), normalize=False)
-                keep = (n3[y, x] >= 2) & (n5[y, x] >= 5)
-                xk = (w - 1) - x[keep]
-                yk = y[keep]
-                pk = p[keep]
+            if self.denoise and keep_spatial is not None:
+                xk = (w - 1) - clean_evs["x"][keep_spatial]
+                yk = clean_evs["y"][keep_spatial]
+                pk = clean_evs["p"][keep_spatial].astype(bool)
                 neg = ~pk
                 frame[yk[neg], xk[neg]] = (26, 14, 5)
                 frame[yk[pk], xk[pk]] = (255, 252, 240)
@@ -2489,19 +2494,9 @@ class MetavisionHandTracker:
 
         if self.tracker_type == "movenet" and self.movenet_adapter is not None:
             cell_fill_mn = act[: gh * 8, : gw * 8].reshape(gh, 8, gw, 8).sum(axis=(1, 3)).astype(np.float32)
-            rois_mn = None
-            occ_mn = [self.width * 0.5]
-            if (not self.duel_mode) and self.solo_body_tracker is not None:
-                zeros_mn = np.zeros((gh, gw), dtype=np.float32)
-                self.solo_body_tracker.update(
-                    cell_fill_mn, zeros_mn, 65.0, dt, raw_skeletons=self.movenet_adapter.get_raw_skeletons()
-                )
-                ancs_mn = self.solo_body_tracker.get_anchors(self.width * 0.5)
-                rois_mn = self.movenet_adapter.compute_rois(
-                    torso_x_raw=self.width * 0.5, body_anchors_raw=ancs_mn
-                )
-                occ_mn = [ax for _, ax in ancs_mn]
-            clusters = self.movenet_adapter.detect(clean_evs, dt, rois=rois_mn)
+            rois_mn = self.movenet_adapter.compute_rois(torso_x_raw=self.width * 0.5)
+            occ_mn = [r[3] for r in rois_mn] if rois_mn else []
+            clusters = self.movenet_adapter.detect(pose_evs, dt, rois=rois_mn)
             t_after_mn = time.perf_counter() if self.collect_debug else 0.0
             if self.draw_skeleton:
                 self.movenet_adapter.update_and_draw(
@@ -2766,7 +2761,7 @@ class MetavisionHandTracker:
                     p1_has_body=self.duel_tracker.p1_has_body,
                     p2_has_body=self.duel_tracker.p2_has_body,
                 )
-                self.movenet_adapter.submit_async(clean_evs, rois=duel_rois)
+                self.movenet_adapter.submit_async(pose_evs, rois=duel_rois, dt=dt)
                 if self.skeleton_assist:
                     self.duel_tracker.set_skeleton_priors(raw_duel_skels)
                 else:
@@ -3142,7 +3137,11 @@ class MetavisionHandTracker:
                 torso_x_raw=self.torso_x_center,
                 body_anchors_raw=solo_ancs,
             )
-            self.movenet_adapter.submit_async(clean_evs, rois=rois)
+            self.movenet_adapter.submit_async(pose_evs, rois=rois, dt=dt)
+            n_det_skels = len(self.movenet_adapter.refined_skeletons)
+            if n_det_skels >= 2:
+                self.solo_coop_people = max(self.solo_coop_people, min(8, n_det_skels))
+                self.solo_coop_hold = max(self.solo_coop_hold, 90)
 
         valid_cell = cell_fill >= 6.0
         if has_upright_torso:
@@ -3392,6 +3391,8 @@ def stream_to_client(
                     draw_skeleton=draw_skeleton,
                     skeleton_assist=skeleton_assist,
                 )
+                if tracker.movenet_adapter is not None and tracker.movenet_adapter.async_mode:
+                    tracker.movenet_adapter.wait_until_ready(timeout=20.0)
             else:
                 tracker.reset()
 
@@ -3483,8 +3484,8 @@ def main():
     parser.add_argument("--sway-filter", type=int, default=1)
     parser.add_argument("--duel-mode", type=int, default=0)
     parser.add_argument("--tracker", choices=["flow", "movenet"], default="flow")
-    parser.add_argument("--ckpt", default="example/movenet/models/dhp19_frontcams_e88_valacc0.97142.pth")
-    parser.add_argument("--movenet-conf", type=float, default=0.22)
+    parser.add_argument("--ckpt", default="models/yolo26l-pose.pt")
+    parser.add_argument("--movenet-conf", type=float, default=0.30)
     parser.add_argument("--draw-skeleton", type=int, default=1)
     parser.add_argument("--skeleton-assist", type=int, default=1)
     parser.add_argument("--once", action="store_true")

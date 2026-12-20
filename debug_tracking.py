@@ -34,8 +34,8 @@ DEFAULT_CONFIG = {
     "raw_file": "auto",
     "duel_mode": False,
     "tracker": "flow",
-    "ckpt": "example/movenet/models/dhp19_frontcams_e88_valacc0.97142.pth",
-    "movenet_device": "cpu",
+    "ckpt": "models/yolo26l-pose.pt",
+    "movenet_device": "auto",
     "delta_t": 16666,
     "denoise": True,
     "min_speed": 155.0,
@@ -44,7 +44,7 @@ DEFAULT_CONFIG = {
     "sway_filter": True,
     "draw_skeleton": True,
     "skeleton_assist": True,
-    "movenet_conf": 0.22,
+    "movenet_conf": 0.30,
     "background": "wood",
     "window_scale": 1.5,
     "playback_speed": 1.0,
@@ -72,13 +72,13 @@ DEFAULT_CONFIG = {
 }
 
 PLAYBACK_SPEEDS = (0.1, 0.25, 0.5, 1.0, 2.0, 0.0)  # 0.0 = uncapped MAX
-BACKGROUNDS = ("wood", "dark", "gray")
+BACKGROUNDS = ("wood", "dark", "gray", "e2vid")
 JOINT_NAMES = (
     "head", "shR", "shL", "elR", "elL", "hipL", "hipR",
     "wrR", "wrL", "knR", "knL", "ftR", "ftL",
 )
 
-# BGR palette matching Unity / MoveEnet colors
+# BGR palette matching Unity / PoseEngine colors
 COL_CYAN = (255, 232, 0)
 COL_ORANGE = (36, 138, 255)
 COL_SOLO_BGR = (
@@ -86,6 +86,10 @@ COL_SOLO_BGR = (
     (160, 245, 60),   # Person 1: Emerald
     (60, 215, 255),   # Person 2: Gold
     (220, 105, 255),  # Person 3: Magenta
+    (255, 175, 120),  # Person 4: Sky Blue
+    (75, 145, 255),   # Person 5: Coral
+    (90, 255, 185),   # Person 6: Lime
+    (255, 145, 195),  # Person 7: Lavender
 )
 
 
@@ -537,10 +541,18 @@ class DebugRenderer:
             self._wood_bgr_cache = cv2.cvtColor(wood_rgb, cv2.COLOR_RGB2BGR)
         return self._wood_bgr_cache
 
-    def _build_base_canvas_bgr(self, frame_bottom_up, dbg, background, draw_refined_skel):
+    def _build_base_canvas_bgr(self, frame_bottom_up, dbg, background, draw_refined_skel, tracker=None):
         if background == "wood" and draw_refined_skel:
             # Exact pixel-for-pixel Unity camera frame (converted from bottom-up RGB -> top-down BGR)
             return cv2.cvtColor(frame_bottom_up[::-1], cv2.COLOR_RGB2BGR)
+
+        if background == "e2vid":
+            prev = getattr(getattr(tracker, "movenet_adapter", None), "last_e2vid_preview", None)
+            if prev is not None and prev.size > 0:
+                mir = np.fliplr(prev)
+                gray = cv2.resize(mir, (self.w, self.h), interpolation=cv2.INTER_LINEAR)
+                return cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+            return np.full((self.h, self.w, 3), 127, dtype=np.uint8)
 
         if background == "wood":
             base = self._get_wood_bgr().copy()
@@ -636,10 +648,11 @@ class DebugRenderer:
                 col_mg = cv2.applyColorMap(mg_full, cv2.COLORMAP_JET)
                 base_bgr[nz] = (0.55 * base_bgr[nz] + 0.45 * col_mg[nz]).astype(np.uint8)
 
-    def _draw_skeleton_list(self, canvas, skeletons, duel_mode, raw_style=False):
+    def _draw_skeleton_list(self, canvas, skeletons, duel_mode, raw_style=False, conf_thresh=0.20):
         s = self.scale
         w, h = self.w, self.h
         thick = max(1, int(round((1.5 if raw_style else 2.6) * s)))
+        j_rad = max(3, int(round(3.4 * s)))
 
         for item in skeletons:
             pid, joints, confs = int(item[0]), item[1], item[2]
@@ -651,31 +664,49 @@ class DebugRenderer:
 
             pts = []
             valid = []
-            th_conf = 0.14 if raw_style else 0.14
+            th_conf = float(conf_thresh)
             for j in range(joints.shape[0]):
                 mx = ((w - 1.0) - float(joints[j, 0])) * s
                 py = float(joints[j, 1]) * s
                 pts.append((int(round(mx)), int(round(py))))
                 valid.append(float(confs[j]) >= th_conf)
 
+            active_j = set()
+            bones = []
             for a, b in SKELETON_BONES:
                 if a < len(pts) and b < len(pts) and valid[a] and valid[b]:
-                    max_l = torso_h * (1.38 if (a, b) in ((1, 6), (2, 5)) else 1.18) * s
-                    if math.hypot(pts[a][0] - pts[b][0], pts[a][1] - pts[b][1]) <= max_l * (1.25 if raw_style else 1.0):
-                        if raw_style:
-                            _draw_dashed_line(canvas, pts[a], pts[b], col, thick, dash_len=7)
-                        else:
-                            cv2.line(canvas, pts[a], pts[b], col, thick, cv2.LINE_AA)
+                    max_l = torso_h * 1.48 * s
+                    if math.hypot(pts[a][0] - pts[b][0], pts[a][1] - pts[b][1]) <= max_l * (1.20 if raw_style else 1.0):
+                        bones.append((pts[a], pts[b]))
+                        active_j.add(a)
+                        active_j.add(b)
 
             # Neck -> Head
             if len(pts) > 2 and valid[0] and valid[1] and valid[2]:
                 nx = (pts[1][0] + pts[2][0]) // 2
                 ny = (pts[1][1] + pts[2][1]) // 2
-                if math.hypot(pts[0][0] - nx, pts[0][1] - ny) <= torso_h * 0.85 * s:
-                    if raw_style:
-                        _draw_dashed_line(canvas, (nx, ny), pts[0], col, thick, dash_len=6)
-                    else:
-                        cv2.line(canvas, (nx, ny), pts[0], col, thick, cv2.LINE_AA)
+                if math.hypot(pts[0][0] - nx, pts[0][1] - ny) <= torso_h * 1.05 * s:
+                    bones.append(((nx, ny), pts[0]))
+                    active_j.add(0)
+            elif len(pts) > 2 and valid[0] and (valid[1] or valid[2]):
+                sh_i = 1 if valid[1] else 2
+                if math.hypot(pts[0][0] - pts[sh_i][0], pts[0][1] - pts[sh_i][1]) <= torso_h * 1.15 * s:
+                    bones.append((pts[sh_i], pts[0]))
+                    active_j.add(0)
+                    active_j.add(sh_i)
+
+            if raw_style:
+                for p0, p1 in bones:
+                    _draw_dashed_line(canvas, p0, p1, col, thick, dash_len=7)
+            else:
+                for p0, p1 in bones:
+                    cv2.line(canvas, p0, p1, (18, 18, 22), thick + 2, cv2.LINE_AA)
+                for p0, p1 in bones:
+                    cv2.line(canvas, p0, p1, col, thick, cv2.LINE_AA)
+                for j in active_j:
+                    r = j_rad + (1 if j == 0 else 0)
+                    cv2.circle(canvas, pts[j], r + 1, (18, 18, 22), -1, cv2.LINE_AA)
+                    cv2.circle(canvas, pts[j], r, (255, 255, 255) if j in (7, 8) else col, -1, cv2.LINE_AA)
 
             if raw_style:
                 for j in range(min(13, len(pts))):
@@ -683,7 +714,7 @@ class DebugRenderer:
                     if c < th_conf:
                         continue
                     r = 4 if j in (7, 8) else 3
-                    jcol = (80, 255, 120) if c >= 0.35 else ((60, 220, 255) if c >= 0.22 else (90, 120, 255))
+                    jcol = (80, 255, 120) if c >= 0.45 else ((60, 220, 255) if c >= 0.28 else (90, 120, 255))
                     cv2.circle(canvas, pts[j], r, jcol, -1, cv2.LINE_AA)
                     if j in (0, 1, 2, 3, 4, 7, 8):
                         lbl = f"{JOINT_NAMES[j]}:{c:.2f}"
@@ -699,6 +730,7 @@ class DebugRenderer:
     def _draw_vector_overlays(self, canvas, tracker, dbg, clusters, overlays, background):
         s = self.scale
         w, h = self.w, self.h
+        sk_th = tracker.movenet_adapter.draw_conf_off if tracker.movenet_adapter is not None else 0.20
 
         # 2. Refined skeleton when background != wood (wood already had it rendered by tracker)
         if (
@@ -707,13 +739,15 @@ class DebugRenderer:
             and tracker.movenet_adapter is not None
             and tracker.movenet_adapter.refined_skeletons
         ):
-            self._draw_skeleton_list(canvas, tracker.movenet_adapter.refined_skeletons, tracker.duel_mode, raw_style=False)
+            self._draw_skeleton_list(
+                canvas, tracker.movenet_adapter.refined_skeletons, tracker.duel_mode, raw_style=False, conf_thresh=sk_th
+            )
 
-        # 3. Raw MoveEnet CNN skeleton + confidences
+        # 3. Raw neural CNN skeleton + confidences
         if overlays.get("skeleton_raw") and tracker.movenet_adapter is not None:
             raw_skels = tracker.movenet_adapter.last_skeletons
             if raw_skels:
-                self._draw_skeleton_list(canvas, raw_skels, tracker.duel_mode, raw_style=True)
+                self._draw_skeleton_list(canvas, raw_skels, tracker.duel_mode, raw_style=True, conf_thresh=sk_th)
 
         # 6. Sparse optical flow vectors (RAW -> mirrored)
         if overlays.get("optical_flow") and dbg and dbg.get("flow") is not None:
@@ -751,21 +785,20 @@ class DebugRenderer:
                 y = int(round(gy * ch))
                 cv2.line(canvas, (0, y), (self.disp_w, y), (70, 70, 70), 1)
 
-        # 4. Body anchors & MoveEnet ROIs
+        # 4. Tracked Person Bounding Boxes & Duel Anchors
         if overlays.get("anchors_rois"):
             hud_top = 30 if overlays.get("hud", True) else 4
-            rois = dbg.get("rois") if dbg else None
-            if rois:
-                for idx, roi in enumerate(rois):
-                    rpid, rx0, rx1, anc_raw = int(roi[0]), float(roi[1]), float(roi[2]), float(roi[3])
-                    mx0 = max(0, min(self.disp_w - 1, int(round(((w - 1.0) - rx1) * s))))
-                    mx1 = max(0, min(self.disp_w - 1, int(round(((w - 1.0) - rx0) * s))))
-                    col = (COL_ORANGE if rpid == 2 else COL_CYAN) if tracker.duel_mode else COL_SOLO_BGR[rpid % len(COL_SOLO_BGR)]
-                    y_top = hud_top + idx * 4
-                    y_bot = self.disp_h - 4 - idx * 4
-                    cv2.rectangle(canvas, (mx0, y_top), (mx1, y_bot), col, 1, cv2.LINE_AA)
-                    lbl = f"ROI P{rpid}" if tracker.duel_mode else f"ROI #{rpid}"
-                    self._put_pill_text(canvas, lbl, (mx0 + 5, y_top + 14), col, font_scale=0.40)
+            bboxes = getattr(tracker.movenet_adapter, "last_bboxes", None) if tracker.movenet_adapter is not None else None
+            if bboxes:
+                for bpid, bx1, by1, bx2, by2, bscore in bboxes:
+                    mx0 = max(0, min(self.disp_w - 1, int(round(((w - 1.0) - bx2) * s))))
+                    mx1 = max(0, min(self.disp_w - 1, int(round(((w - 1.0) - bx1) * s))))
+                    my0 = max(hud_top, min(self.disp_h - 1, int(round(by1 * s))))
+                    my1 = max(hud_top, min(self.disp_h - 1, int(round(by2 * s))))
+                    col = (COL_ORANGE if bpid == 2 else COL_CYAN) if tracker.duel_mode else COL_SOLO_BGR[bpid % len(COL_SOLO_BGR)]
+                    cv2.rectangle(canvas, (mx0, my0), (mx1, my1), col, 1, cv2.LINE_AA)
+                    lbl = f"P{bpid} {bscore:.2f}" if tracker.duel_mode else f"ID#{bpid} {bscore:.2f}"
+                    self._put_pill_text(canvas, lbl, (mx0 + 4, max(hud_top + 14, my0 + 14)), col, font_scale=0.40)
 
             if tracker.duel_mode and tracker.duel_tracker is not None:
                 dt_obj = tracker.duel_tracker
@@ -783,17 +816,6 @@ class DebugRenderer:
                     canvas, f"P2 {'BODY' if dt_obj.p2_has_body else 'off'}",
                     (max(6, min(self.disp_w - 78, p2x - 28)), hud_top + 34), COL_ORANGE, font_scale=0.43,
                 )
-            elif tracker.solo_body_tracker is not None:
-                for b_idx, b in enumerate(tracker.solo_body_tracker.bodies):
-                    bx = int(round(((w - 1.0) - float(b["x"])) * s))
-                    bcol = COL_SOLO_BGR[int(b["id"]) % len(COL_SOLO_BGR)]
-                    _draw_dashed_line(canvas, (bx, hud_top), (bx, self.disp_h), bcol, 2, dash_len=10)
-                    blbl = f"B{b['id']} ttl:{b['ttl']} sil:{b['silent']}"
-                    by_lbl = hud_top + 34 + (b_idx % 2) * 18
-                    self._put_pill_text(
-                        canvas, blbl,
-                        (max(6, min(self.disp_w - 120, bx - 44)), by_lbl), bcol, font_scale=0.40,
-                    )
 
         # 0. Detailed Duel Candidates & Tracks (including missed/dormant tracks)
         if overlays.get("candidates"):
@@ -949,7 +971,7 @@ class DebugRenderer:
             "C           : Toggle Live Camera <-> RAW",
             "M           : Toggle Solo <-> 1v1 Duel mode",
             "T           : Toggle Tracker (flow <-> movenet)",
-            "B           : Cycle Background (wood/dark/gray)",
+            "B           : Cycle Background (wood/dark/gray/e2vid)",
             "D / W / K   : Toggle Denoise / Sway / SkelAssist",
             "+ / -       : Playback speed (0.1x..MAX)",
             "1..9, 0     : Toggle Overlays (see sidebar)",
@@ -1045,16 +1067,16 @@ class DebugRenderer:
             (175, 185, 200), scale=0.40,
         )
 
-        # MoveEnet Worker
+        # Pose Engine Worker
         if tracker.movenet_adapter is not None:
             ws = tracker.movenet_adapter.get_worker_state()
             ws_lbl = {1: "READY", 0: "STARTING", -1: "FAILED"}.get(ws, str(ws))
             ws_col = (90, 245, 130) if ws == 1 else ((60, 215, 255) if ws == 0 else (75, 85, 255))
             n_raw = len(tracker.movenet_adapter.last_skeletons)
             n_ref = len(tracker.movenet_adapter.refined_skeletons)
-            put(f"MoveEnet: {ws_lbl}  raw:{n_raw}  refined:{n_ref}  conf:{tracker.movenet_adapter.min_conf:.2f}", ws_col, scale=0.41)
+            put(f"PoseEngine: {ws_lbl}  people:{n_ref}  conf:{tracker.movenet_adapter.min_conf:.2f}", ws_col, scale=0.41)
         else:
-            put("MoveEnet: DISABLED", (140, 145, 155), scale=0.41)
+            put("PoseEngine: DISABLED", (140, 145, 155), scale=0.41)
         sep()
 
         # Mode-specific state
@@ -1197,7 +1219,7 @@ class DebugRenderer:
         total_ms = float((dbg.get("stage_timings_ms") or {}).get("total", 0.0))
 
         base_bgr = self._build_base_canvas_bgr(
-            frame_bottom_up, dbg, cfg["background"], overlays.get("skeleton_refined", True)
+            frame_bottom_up, dbg, cfg["background"], overlays.get("skeleton_refined", True), tracker=tracker
         )
         self._overlay_pixel_layers(base_bgr, tracker, dbg, motion_grid, overlays)
 
@@ -1368,7 +1390,9 @@ def run_interactive_menu(cfg, config_path, available_raws):
             cfg["tracker"] = "movenet" if cfg["tracker"] == "flow" else "flow"
             continue
         if choice == "7":
-            cfg["movenet_device"] = "cuda" if cfg["movenet_device"] == "cpu" else "cpu"
+            devs = ("auto", "cuda", "cpu")
+            cur_d = cfg.get("movenet_device", "auto")
+            cfg["movenet_device"] = devs[(devs.index(cur_d) + 1) % len(devs)] if cur_d in devs else "auto"
             continue
         if choice == "8":
             cfg["serve_unity"] = not cfg["serve_unity"]
@@ -1377,9 +1401,9 @@ def run_interactive_menu(cfg, config_path, available_raws):
 
 
 def build_tracker(width, height, cfg):
-    os.environ["EVENTSLASH_MOVENET_DEVICE"] = str(cfg.get("movenet_device", "cpu"))
+    os.environ["EVENTSLASH_MOVENET_DEVICE"] = str(cfg.get("movenet_device", "auto"))
     is_duel = bool(cfg["duel_mode"]) or (cfg["mode"] == "duel")
-    return MetavisionHandTracker(
+    trk = MetavisionHandTracker(
         width,
         height,
         denoise=bool(cfg["denoise"]),
@@ -1395,6 +1419,10 @@ def build_tracker(width, height, cfg):
         skeleton_assist=bool(cfg["skeleton_assist"]),
         collect_debug=True,
     )
+    if trk.movenet_adapter is not None and trk.movenet_adapter.async_mode:
+        print("[DebugTracker] Waiting for PoseEngine GPU/CPU worker warmup...", flush=True)
+        trk.movenet_adapter.wait_until_ready(timeout=20.0)
+    return trk
 
 
 def parse_args():

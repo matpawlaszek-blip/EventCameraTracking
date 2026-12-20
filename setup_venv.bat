@@ -51,8 +51,15 @@ echo [1/3] Upgrading pip...
 if errorlevel 1 goto :fail
 
 echo.
-echo [2/3] Installing lightweight CPU PyTorch wheel...
-"%VENV_PY%" -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+echo [2/3] Installing PyTorch ^(CUDA 12.8 if NVIDIA GPU detected, else CPU^)...
+nvidia-smi >nul 2>&1
+if %ERRORLEVEL%==0 (
+    echo NVIDIA GPU detected - installing CUDA 12.8 PyTorch wheel...
+    "%VENV_PY%" -m pip install --index-url https://download.pytorch.org/whl/cu128 torch torchvision
+) else (
+    echo No NVIDIA GPU detected - installing lightweight CPU PyTorch wheel...
+    "%VENV_PY%" -m pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
+)
 if errorlevel 1 goto :fail
 
 echo.
@@ -64,7 +71,7 @@ echo.
 echo Verifying runtime imports...
 set "PATH=C:\Program Files\Prophesee\bin;C:\Program Files\Prophesee\third_party\bin;%PATH%"
 set "PYTHONPATH=C:\Program Files\Prophesee\lib\python3\site-packages;%PYTHONPATH%"
-"%VENV_PY%" -c "import numpy, cv2, h5py, torch; print('Core packages OK -> numpy', numpy.__version__, '| cv2', cv2.__version__, '| h5py', h5py.__version__, '| torch', torch.__version__)"
+"%VENV_PY%" -c "import numpy, cv2, h5py, scipy, torch, ultralytics; print('Core packages OK -> numpy', numpy.__version__, '| cv2', cv2.__version__, '| torch', torch.__version__, '| cuda', torch.cuda.is_available(), '| ultralytics', ultralytics.__version__)"
 if errorlevel 1 goto :fail
 
 "%VENV_PY%" -c "from metavision_core.event_io import EventsIterator; print('Metavision SDK OK -> EventsIterator imported!')"
